@@ -159,6 +159,34 @@ function MembershipLedgerPageInner() {
 
   const grandTotal = filtered.reduce((sum, r) => sum + rowTotal(r), 0)
 
+  function exportCsv() {
+    // 화면에 보이는 순서(정회원 → 게스트 → 동문, 가나다순)와 현재 검색/필터 그대로 내보내기
+    const esc = (v: unknown) => {
+      const t = v == null ? '' : String(v)
+      return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t
+    }
+    const header = ['이름', '성별', '상태', ...MONTHS.map(m => m.label), '합계', '초대자', '참석1회차', '참석2회차', '참석3회차', '메모']
+    const lines = [header.map(esc).join(',')]
+    filtered.forEach(r => {
+      const info = memberMap[r.member_name]
+      const g = info?.gender === 'M' ? '남' : info?.gender === 'F' ? '여' : ''
+      lines.push([
+        r.member_name, g, STATUS_LABEL[effectiveStatus(r)],
+        ...MONTHS.map(m => (r[m.key] != null ? r[m.key] : '')),
+        rowTotal(r), r.invitor || '',
+        r.attendance_date_1 || '', r.attendance_date_2 || '', r.attendance_date_3 || '',
+        info?.memo || '',
+      ].map(esc).join(','))
+    })
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `membership-ledger-${new Date().toISOString().slice(0, 10)}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
   if (!isAdmin) {
     return (
       <div className="wrap">
@@ -200,6 +228,7 @@ function MembershipLedgerPageInner() {
           <option value="guest">게스트</option>
           <option value="alumni">동문</option>
         </select>
+        <button className="btn" onClick={exportCsv}>CSV 내보내기</button>
       </div>
 
       <div className="table-wrap ledger-scroll-wrap">
