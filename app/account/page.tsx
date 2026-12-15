@@ -7,6 +7,10 @@ import { useAuth } from '@/lib/useAuth'
 import { useMemberAuth } from '@/lib/useMemberAuth'
 import TopNav from '@/components/TopNav'
 
+function isLegacyFeeLump(t: { contents: string; income: number | null }) {
+  return /^Q[1-4]\s+Membership Fee$/i.test((t.contents || '').trim()) && (t.income || 0) >= 500
+}
+
 export default function AccountPage() {
   const { isAdmin } = useAuth()
   const { isMember, pwInput, setPwInput, pwErr, checkPassword } = useMemberAuth()
@@ -25,7 +29,23 @@ export default function AccountPage() {
   }, [isMember, isAdmin])
 
   useEffect(() => {
-    if (isMember || isAdmin) fetchQuarterFeeTotals()
+    if (!(isMember || isAdmin)) return
+    fetchQuarterFeeTotals()
+    // 멤버십 장부가 바뀌면 바로 다시 합산 (실시간 + 탭으로 돌아올 때 + 주기적 보정)
+    const channel = supabase
+      .channel('account-ledger-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'membership_ledger' }, () => fetchQuarterFeeTotals())
+      .subscribe()
+    const onVisible = () => { if (document.visibilityState === 'visible') fetchQuarterFeeTotals() }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    const timer = setInterval(fetchQuarterFeeTotals, 30000)
+    return () => {
+      supabase.removeChannel(channel)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+      clearInterval(timer)
+    }
   }, [isMember, isAdmin])
 
   async function fetchQuarterFeeTotals() {
@@ -47,7 +67,10 @@ export default function AccountPage() {
   async function fetchTxns() {
     setLoading(true)
     const { data, error } = await supabase.from('transactions').select('*').order('date', { ascending: false })
-    if (!error && data) setTxns(data as Transaction[])
+    if (!error && data) {
+      // 예전에 손으로 입력한 분기 회비 합계 행(Q1~Q3 Membership Fee, 큰 금액)은 멤버십 장부 자동 합산으로 대체되므로 제외
+      setTxns((data as Transaction[]).filter(t => !isLegacyFeeLump(t)))
+    }
     setLoading(false)
   }
 
@@ -133,7 +156,8 @@ export default function AccountPage() {
     })
   }, [txns, search, sortOrder])
 
-  const totalIncome = txns.reduce((sum, t) => sum + (t.income || 0), 0)
+  const feeTotal = quarterFeeTotals.reduce((a, b) => a + b, 0)
+  const totalIncome = txns.reduce((sum, t) => sum + (t.income || 0), 0) + feeTotal
   const totalExpense = txns.reduce((sum, t) => sum + (t.expense || 0), 0)
   const balance = totalIncome - totalExpense
 
